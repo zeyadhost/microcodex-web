@@ -65,12 +65,16 @@ async function boot() {
     close() {},
   };
 
+  const savedAuth = localStorage.getItem("mc_auth_b64");
+
   status("booting linux (aarch64, in wasm)", 35);
   const vm = await createKernel({
     distro: distroDevice,
     net: wispBackend("wss://wisp.mercurywork.shop/"),
     mounts: {
-      "/mnt/host": { "microcodex": binBytes, "cacert.pem": caBytes },
+      "/mnt/host": savedAuth
+        ? { "microcodex": binBytes, "cacert.pem": caBytes, "auth.b64": new TextEncoder().encode(savedAuth) }
+        : { "microcodex": binBytes, "cacert.pem": caBytes },
     },
   });
 
@@ -93,10 +97,14 @@ async function boot() {
     command = `export SSL_CERT_FILE=/mnt/host/cacert.pem QODER_PERSONAL_ACCESS_TOKEN=${auth.pat} MICROCODEX_PROVIDER=qoder; `
       + "cp /mnt/host/microcodex /tmp/mc 2>/dev/null; chmod +x /tmp/mc; exec /tmp/mc --model auto";
   } else {
-    // ChatGPT sign-in: paste-back OAuth login first, then the TUI on success.
-    command = "mkdir -p /tmp/home; export SSL_CERT_FILE=/mnt/host/cacert.pem HOME=/tmp/home; "
+    // ChatGPT sign-in. With saved credentials the page re-injects them and
+    // skips the login; otherwise paste-back OAuth runs, after which the shell
+    // echoes the credential file between markers for the page to store.
+    command = "mkdir -p /tmp/home/.codex; export SSL_CERT_FILE=/mnt/host/cacert.pem HOME=/tmp/home; "
       + "cp /mnt/host/microcodex /tmp/mc 2>/dev/null; chmod +x /tmp/mc; "
-      + "/tmp/mc login --paste-back && exec /tmp/mc";
+      + (savedAuth
+        ? "base64 -d /mnt/host/auth.b64 > /tmp/home/.codex/auth.json 2>/dev/null; exec /tmp/mc"
+        : "/tmp/mc login --paste-back && { echo MCAUTH_BEGIN; base64 /tmp/home/.codex/auth.json; echo MCAUTH_END; exec /tmp/mc; }");
   }
 
   const sh = await vm.spawn("sh", ["-c", command], {
@@ -111,6 +119,35 @@ async function boot() {
   sh.output.pipeTo(new WritableStream({
     write: (bytes) => term.write(bytes),
   })).catch(() => {});
+
+  // Capture the credentials the guest echoes after a fresh login: scan the
+  // scrollback for the markers and stash the base64 in localStorage, so the
+  // next boot can skip sign-in entirely.
+  let authCapture = "";
+  const authTimer = setInterval(() => {
+    if (localStorage.getItem("mc_auth_b64")) { clearInterval(authTimer); return; }
+    const buf = term.buffer.active;
+    let text = "";
+    for (let i = 0; i < buf.length; i++) {
+      const line = buf.getLine(i);
+      if (line) text += line.translateToString(true) + "\n";
+    }
+    const begin = text.indexOf("MCAUTH_BEGIN");
+    const end = text.indexOf("MCAUTH_END");
+    if (begin !== -1 && end !== -1 && end > begin) {
+      const b64 = text.slice(begin + "MCAUTH_BEGIN".length, end).replace(/[^A-Za-z0-9+/=]/g, "");
+      if (b64.length > 100 && b64 !== authCapture) {
+        authCapture = b64;
+        try {
+          const decoded = atob(b64);
+          if (decoded.includes("\"refresh_token\"") || decoded.includes("tokens")) {
+            localStorage.setItem("mc_auth_b64", b64);
+            clearInterval(authTimer);
+          }
+        } catch {}
+      }
+    }
+  }, 2000);
 
   term.onData((data) => { sh.write(data); });
   term.onResize(({ cols, rows }) => { try { sh.resize(cols, rows); } catch {} });
