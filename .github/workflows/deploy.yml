@@ -1,0 +1,72 @@
+name: build and deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: web
+
+      - uses: actions/checkout@v4
+        with:
+          repository: zeyadhost/microcodex-windows
+          ref: devin/1796392752-webfetch-quality
+          path: src
+          submodules: recursive
+
+      - name: install zig
+        run: |
+          curl -sSfL https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz -o zig.tar.xz
+          tar -xf zig.tar.xz
+          mv zig-linux-x86_64-0.13.0 zig
+          echo "$PWD/zig" >> "$GITHUB_PATH"
+
+      - name: build static aarch64 microcodex
+        working-directory: src
+        run: |
+          make static \
+            ZIG_TARGET=aarch64-linux-musl \
+            STRIP=true \
+            LEXBOR_CROSS_INCLUDE="$PWD/../web/vendor/lexbor/include" \
+            LEXBOR_CROSS_LIB="$PWD/../web/vendor/lexbor/lib/liblexbor_static.a"
+
+      - name: install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: assemble site
+        run: |
+          mkdir -p _site
+          cp web/index.html web/main.js web/alpine.erofs web/cacert.pem _site/
+          cp -r web/node_modules _site/node_modules
+          cp src/build/static/microcodex.unstripped _site/microcodex
+          chmod +x _site/microcodex
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
