@@ -77,7 +77,7 @@ async function boot() {
       + "cp /mnt/host/microcodex /tmp/mc 2>/dev/null; chmod +x /tmp/mc; exec /tmp/mc --model auto";
   } else {
     // ChatGPT sign-in: paste-back OAuth login first, then the TUI on success.
-    command = "export SSL_CERT_FILE=/mnt/host/cacert.pem HOME=/root; "
+    command = "mkdir -p /tmp/home; export SSL_CERT_FILE=/mnt/host/cacert.pem HOME=/tmp/home; "
       + "cp /mnt/host/microcodex /tmp/mc 2>/dev/null; chmod +x /tmp/mc; "
       + "/tmp/mc login --paste-back && exec /tmp/mc";
   }
