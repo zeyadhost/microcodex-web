@@ -1,0 +1,6 @@
+node_modules/
+microcodex
+*.png
+server.log
+boottest*.py
+nohup.out

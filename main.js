@@ -48,9 +48,26 @@ async function boot() {
   const auth = await getAuthChoice();
   patEl.style.display = "none";
 
+  status("fetching distro image", 30);
+  // GitHub Pages does not serve Range requests, so the distro cannot be
+  // lazy-loaded over http: fetch it whole (4MB) and hand the kernel an
+  // in-memory block device instead.
+  const distroBytes = new Uint8Array(await (await fetch("./alpine.erofs")).arrayBuffer());
+  const distroDevice = {
+    size: distroBytes.length,
+    read(offset, bufs) {
+      let pos = Number(offset);
+      for (const b of bufs) {
+        b.set(distroBytes.subarray(pos, pos + b.length));
+        pos += b.length;
+      }
+    },
+    close() {},
+  };
+
   status("booting linux (aarch64, in wasm)", 35);
   const vm = await createKernel({
-    distro: "./alpine.erofs",
+    distro: distroDevice,
     net: wispBackend("wss://wisp.mercurywork.shop/"),
     mounts: {
       "/mnt/host": { "microcodex": binBytes, "cacert.pem": caBytes },
